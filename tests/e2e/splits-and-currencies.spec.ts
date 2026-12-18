@@ -63,6 +63,35 @@ test.describe('Split transactions', () => {
     expect(sumMoney(...transaction.splits.map((s) => s.amount))).toBe('100.00');
     expect(await api.balanceOf(account.id)).toBe('100.00');
   });
+
+  test('deleting a split transaction puts the full balance back', async ({ api, transactionDelete }) => {
+    const account = await api.createAssetAccount({ name: uniqueName('Checking'), openingBalance: '200.00' });
+    const transaction = await api.createSplitTransaction({
+      groupTitle: uniqueName('Refunded order'),
+      splits: [
+        {
+          type: 'withdrawal',
+          description: uniqueName('Item A'),
+          amount: '12.40',
+          sourceId: account.id,
+          destinationName: 'Store',
+        },
+        {
+          type: 'withdrawal',
+          description: uniqueName('Item B'),
+          amount: '37.60',
+          sourceId: account.id,
+          destinationName: 'Store',
+        },
+      ],
+    });
+    expect(await api.balanceOf(account.id)).toBe('150.00');
+
+    await transactionDelete.delete(transaction.id);
+
+    expect(await api.transactionStatus(transaction.id)).toBe(404);
+    expect(await api.balanceOf(account.id)).toBe('200.00');
+  });
 });
 
 test.describe('Multiple currencies', () => {
@@ -125,22 +154,13 @@ test.describe('Multiple currencies', () => {
     expect(await api.balanceOf(euros.id)).toBe('1000.00');
   });
 
-  test('known bug: an account in a disabled currency breaks the transfer form', async ({
+  test('a transfer to an account in a disabled currency still stores both amounts', async ({
     api,
     transactionForm,
-    pageErrors,
   }) => {
-    test.info().annotations.push({
-      type: 'known bug',
-      description:
-        'Firefly III 6.7.4. The API creates an asset account in a currency that is disabled for the user. ' +
-        'The transfer form then throws "Cannot read properties of undefined (reading code)" and Submit ' +
-        'stays on "storing your transaction" forever, with no error shown.',
-    });
-    // Expected to fail until Firefly fixes it. If this starts passing, Playwright reports it, and the
-    // workaround in the test above (enabling the currency first) can go.
-    test.fail();
-
+    // Regression guard: in 6.7.4 selecting an account in a disabled currency threw
+    // "Cannot read properties of undefined (reading 'code')" and Submit hung forever.
+    // Fixed by 6.7.21 (the foreign currency dropdown still renders empty, but Submit succeeds).
     const euros = await api.createAssetAccount({
       name: uniqueName('EUR account'),
       openingBalance: '1000.00',
@@ -149,12 +169,21 @@ test.describe('Multiple currencies', () => {
     // No test ever enables CHF, so it is always disabled here.
     const francs = await api.createAssetAccount({ name: uniqueName('CHF account'), currencyCode: 'CHF' });
 
-    await transactionForm.gotoCreate('transfer');
-    await transactionForm.description.fill(uniqueName('Currency exchange'));
-    await transactionForm.selectAccount('source', euros.name);
-    await transactionForm.selectAccount('destination', francs.name);
+    const id = await transactionForm.createTransfer({
+      description: uniqueName('Currency exchange'),
+      from: euros.name,
+      to: francs.name,
+      amount: '100.00',
+      foreignAmount: '95.00',
+    });
 
-    // Fails fast here instead of waiting for a submit that never finishes.
-    expect(pageErrors.map((e) => e.message)).toEqual([]);
+    expect(await api.balanceOf(euros.id)).toBe('900.00');
+    expect(await api.balanceOf(francs.id)).toBe('95.00');
+    expect((await api.getTransaction(id)).splits[0]).toMatchObject({
+      currencyCode: 'EUR',
+      amount: '100.000000000000',
+      foreignCurrencyCode: 'CHF',
+      foreignAmount: '95.000000000000',
+    });
   });
 });

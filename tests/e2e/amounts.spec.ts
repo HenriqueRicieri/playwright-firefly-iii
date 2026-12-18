@@ -31,24 +31,43 @@ test.describe('Amounts', () => {
     expect(await api.balanceOf(account.id)).toBe('98765432.20');
   });
 
-  for (const amount of ['0', '-5.00']) {
-    test(`amount ${amount} is rejected and the balance does not change`, async ({ api, transactionForm }) => {
-      const account = await api.createAssetAccount({
-        name: uniqueName('Checking'),
-        openingBalance: '100.00',
-      });
-
-      await transactionForm.gotoCreate('withdrawal');
-      await transactionForm.description.fill(uniqueName('Invalid'));
-      await transactionForm.selectAccount('source', account.name);
-      await transactionForm.typeAccount('destination', uniqueName('Shop'));
-      await transactionForm.fillAmount(amount);
-      await transactionForm.submitButton.click();
-
-      await expect(transactionForm.errors).toHaveText(['The value must be more than zero.']);
-      expect(await api.balanceOf(account.id)).toBe('100.00');
+  test('amount 0 is rejected and the balance does not change', async ({ api, transactionForm }) => {
+    const account = await api.createAssetAccount({
+      name: uniqueName('Checking'),
+      openingBalance: '100.00',
     });
-  }
+
+    await transactionForm.gotoCreate('withdrawal');
+    await transactionForm.description.fill(uniqueName('Invalid'));
+    await transactionForm.selectAccount('source', account.name);
+    await transactionForm.typeAccount('destination', uniqueName('Shop'));
+    await transactionForm.fillAmount('0');
+    await transactionForm.submitButton.click();
+
+    await expect(transactionForm.errors).toContainText('The value must be more than zero.');
+    expect(await api.balanceOf(account.id)).toBe('100.00');
+  });
+
+  test('negative amount in the withdrawal form is normalized and still lowers the balance', async ({
+    api,
+    transactionForm,
+  }) => {
+    // Since 6.7.21, the UI strips the sign on a withdrawal instead of rejecting it.
+    // The ledger invariant still holds: a withdrawal never credits the account.
+    const account = await api.createAssetAccount({
+      name: uniqueName('Checking'),
+      openingBalance: '100.00',
+    });
+
+    await transactionForm.createWithdrawal({
+      description: uniqueName('Signed'),
+      from: account.name,
+      to: uniqueName('Shop'),
+      amount: '-5.00',
+    });
+
+    expect(await api.balanceOf(account.id)).toBe('95.00');
+  });
 
   test('sub-cent amounts are stored in full and only the balance is rounded', async ({
     api,

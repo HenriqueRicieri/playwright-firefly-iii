@@ -1,7 +1,9 @@
 import { test, expect } from '../../src/fixtures';
+import { config } from '../../src/config';
 import { pastDate, uniqueName } from '../../src/data/builders';
 import { parseBody } from '../../src/api/firefly-api';
 import { Unauthenticated, ValidationError } from '../../src/api/schemas';
+import { prepareUser } from '../../src/pages/prepare-user';
 
 // The API is not only a shortcut for test setup. It is a product surface with its own contract.
 // Every response in the suite is validated against a schema (src/api/schemas.ts), error bodies included.
@@ -81,6 +83,56 @@ test.describe('Validation', () => {
       name: ['The name field is required.'],
       account_role: ['The account role field is required when type is asset.'],
     });
+  });
+
+  test('zero amount returns 422 and leaves the balance untouched', async ({ api }) => {
+    const account = await api.createAssetAccount({ name: uniqueName('Checking'), openingBalance: '100.00' });
+
+    const response = await api.postTransaction({
+      splits: [
+        {
+          type: 'withdrawal',
+          amount: '0',
+          description: uniqueName('Zero'),
+          sourceId: account.id,
+          destinationName: 'Shop',
+        },
+      ],
+    });
+
+    expect(response.status()).toBe(422);
+    expect((await parseBody(response, ValidationError)).errors).toEqual({
+      'transactions.0.amount': ['The value must be more than zero.'],
+    });
+    expect(await api.balanceOf(account.id)).toBe('100.00');
+  });
+});
+
+test.describe('Data isolation', () => {
+  test("a user cannot read or delete another user's account", async ({ api, browser, playwright }) => {
+    const ownerAccount = await api.createAssetAccount({
+      name: uniqueName('Private checking'),
+      openingBalance: '500.00',
+    });
+
+    const otherPage = await browser.newPage({ baseURL: config.baseURL, storageState: undefined });
+    const otherToken = await prepareUser(otherPage, config.newWorkerUser(99), 'new');
+    await otherPage.close();
+
+    const otherClient = await playwright.request.newContext({
+      baseURL: config.baseURL,
+      extraHTTPHeaders: { Authorization: `Bearer ${otherToken}`, Accept: 'application/json' },
+    });
+    try {
+      const readRes = await otherClient.get(`/api/v1/accounts/${ownerAccount.id}`);
+      const deleteRes = await otherClient.delete(`/api/v1/accounts/${ownerAccount.id}`);
+      expect(readRes.status()).toBe(404);
+      expect(deleteRes.status()).toBe(404);
+    } finally {
+      await otherClient.dispose();
+    }
+
+    expect(await api.balanceOf(ownerAccount.id)).toBe('500.00');
   });
 });
 

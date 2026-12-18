@@ -83,7 +83,7 @@ export class TransactionFormPage {
     this.total = page.locator('#splitTabs .nav-link.disabled');
     this.submitButton = page.getByRole('button', { name: 'Submit' });
     this.applyRules = page.getByRole('checkbox', { name: 'Apply rules' });
-    this.errors = page.locator('.invalid-feedback').filter({ visible: true });
+    this.errors = page.getByRole('alert');
   }
 
   split(index: number): SplitFields {

@@ -14,15 +14,27 @@ In finance software a bug moves money. So most tests follow one pattern:
 
 ## At a glance
 
-|           |                                                                                             |
-| --------- | ------------------------------------------------------------------------------------------- |
-| Tests     | 48: 33 UI, 6 API contract, 9 unit tests of the suite's own money helpers                    |
-| Browsers  | Chromium, Firefox and WebKit, each in its own CI job                                        |
-| Domain    | balances, transfers, rounding, reconciliation, rules, budgets, splits, multiple currencies  |
-| Contract  | every API response validated against a schema, error bodies included                        |
-| Isolation | a new Firefly user per Playwright worker: no shared data, no shared session                 |
-| Stability | no fixed waits, uncaught page errors fail the test, CI can repeat the whole suite on demand |
-| Findings  | a Firefly bug kept as an expected failure, plus an accessibility baseline (see below)       |
+|           |                                                                                               |
+| --------- | --------------------------------------------------------------------------------------------- |
+| Tests     | 51: 34 UI, 8 API contract, 9 unit tests of the suite's own money helpers (110 runs in total)  |
+| Browsers  | Chromium, Firefox and WebKit, each in its own CI job                                          |
+| Target    | Firefly III 6.7.21 + MariaDB 12.3 LTS in Docker                                               |
+| Domain    | balances, transfers, rounding, reconciliation, rules, budgets, splits, multiple currencies    |
+| Contract  | every API response validated against a schema, error bodies and cross-user isolation included |
+| Isolation | a new Firefly user per Playwright worker: no shared data, no shared session                   |
+| Stability | no fixed waits, uncaught page errors fail the test, CI can repeat the whole suite on demand   |
+| Findings  | upstream bug fixes and behavior changes caught across Firefly upgrades, plus an axe baseline  |
+
+## Report
+
+Every API call and page object action is recorded as a named step, so the report reads directly as Arrange (API),
+Act (UI) and Assert (API):
+
+![Named steps in the Playwright HTML report](assets/screenshots/named-steps.png)
+
+Full run across Chromium, Firefox, WebKit, API contract and unit tests:
+
+![Playwright HTML report showing 110 passing tests across all browsers](assets/screenshots/html-report.png)
 
 ## Run it
 
@@ -31,7 +43,7 @@ Requirements: Docker and Node 24.
 ```bash
 npm ci
 npx playwright install chromium firefox webkit
-npm run env:up      # Firefly III 6.7.4 + MariaDB on http://localhost:8080
+npm run env:up      # Firefly III 6.7.21 + MariaDB on http://localhost:8080
 npm test            # everything; or test:unit, test:api, test:e2e
 npm run report      # HTML report with a trace for each failure
 npm run env:down    # removes the containers and the database
@@ -66,25 +78,32 @@ unticked.
 **Budgets.** An expense linked to a budget moves what was spent against the limit by exactly its amount. An
 expense without a budget does not touch it.
 
-**Splits and currencies.** The parts of a split transaction add up to exactly what left the account. A transfer
-from EUR to USD moves each side by its own amount, and Firefly refuses to store one without the destination
-amount instead of guessing an exchange rate.
+**Splits and currencies.** The parts of a split transaction add up to exactly what left the account, and deleting
+a split puts the full balance back. A transfer from EUR to USD moves each side by its own amount, and Firefly
+refuses to store one without the destination amount instead of guessing an exchange rate.
 
-**API contract.** Authentication, validation messages per field, and a round trip where what is stored is what
-comes back. The API is a product surface, not only a shortcut for test setup.
+**API contract.** Authentication, validation messages per field, cross-user data isolation (a second user gets 404
+trying to read or delete another user's account), and a round trip where what is stored is what comes back. The API
+is a product surface, not only a shortcut for test setup.
 
 **Accessibility.** axe checks five screens against WCAG 2 A/AA.
 
-## What the suite found in Firefly III 6.7.4
+## What the suite found across Firefly III 6.7.4 and 6.7.21
 
-- **Bug:** the API creates an asset account in a currency that is disabled for the user. The transfer form then
-  throws a JavaScript error and Submit stays on "storing your transaction" forever, with no message. The test is
-  kept as an expected failure (`test.fail()`), so the day it is fixed upstream the suite reports it.
+- **Bug found in 6.7.4, fixed by 6.7.21:** the API creates an asset account in a currency that is disabled for the
+  user. In 6.7.4 the transfer form threw a JavaScript error (`Cannot read properties of undefined (reading 'code')`)
+  and Submit stayed on "storing your transaction" forever. The test was kept as `test.fail()`. When upgrading to
+  6.7.21, Playwright flagged it as passing: the crash and hang were fixed, and the test is now a regression guard
+  (the foreign currency select still renders empty, while Submit stores both amounts accurately).
 - **Accessibility:** the suite had to work around inputs with no accessible name (the balance on the
   first-run wizard, the budget select, the reconciliation balances). axe also reports buttons and links without
   names, list markup that is not a list, and low contrast. Its findings are recorded per screen in
   [`a11y-baseline.json`](tests/e2e/a11y-baseline.json): a new kind of violation fails the build, and so does a
-  fixed one, to keep the baseline honest.
+  fixed one, to keep the baseline honest. Upgrading to 6.7.21 caught an upstream `label` fix on the new asset
+  account screen.
+- **Behavior change in 6.7.21:** entering a negative amount (`-5.00`) in the withdrawal form used to be rejected
+  with a validation error in 6.7.4; in 6.7.21 the UI normalizes the sign and still deducts `5.00` from the account
+  (never crediting it), while `0` remains rejected in both the UI and the API.
 - **Concurrency:** two requests for the same user close together can make MariaDB abort one with a deadlock
   while Firefly reorders the user's accounts. Firefly returns it as a 500 (`SQLSTATE[40001] ... try restarting
 transaction`) instead of retrying. The API client retries that one error once and records it on the test, so
